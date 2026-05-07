@@ -1,11 +1,9 @@
 # 数字孪生程序详细设计方案
 
-## Digital Twin System — Detailed Design Document
-
 **项目名称**：基于 Unity 的工业机器人数字孪生系统  
 **基础仓库**：BagelGame (Unity 6.3 LTS)  
 **成熟度目标**：数字孪生成熟度模型 **三级（双向交互）**  
-**文档版本**：v1.0  
+**文档版本**：v2.0  
 **编写日期**：2026-05-07  
 
 ---
@@ -16,21 +14,12 @@
 2. [需求分析](#2-需求分析)
 3. [系统总体架构](#3-系统总体架构)
 4. [模块详细设计](#4-模块详细设计)
-   - 4.1 [数据模型层](#41-数据模型层)
-   - 4.2 [通信层](#42-通信层)
-   - 4.3 [3D 可视化层](#43-3d-可视化层)
-   - 4.4 [交互层](#44-交互层)
-   - 4.5 [核心管理层](#45-核心管理层)
-   - 4.6 [UI 层](#46-ui-层)
-5. [数据流设计](#5-数据流设计)
-6. [接口设计](#6-接口设计)
+5. [人机交互界面设计](#5-人机交互界面设计)
+6. [数据流与时序设计](#6-数据流与时序设计)
 7. [目录结构](#7-目录结构)
 8. [技术选型](#8-技术选型)
-9. [性能设计](#9-性能设计)
-10. [安全性设计](#10-安全性设计)
-11. [部署方案](#11-部署方案)
-12. [开发计划](#12-开发计划)
-13. [风险分析与应对](#13-风险分析与应对)
+9. [开发计划](#9-开发计划)
+10. [风险分析](#10-风险分析)
 
 ---
 
@@ -38,804 +27,712 @@
 
 ### 1.1 背景
 
-本系统基于 BagelGame 项目的 Unity 6.3 LTS 引擎和现有技术栈（Input System、URP、UI Toolkit、Cinemachine），开发一套工业级数字孪生程序。该程序实时读取 PLC 和传感器数据，在 3D 场景中可视化设备状态，并支持用户通过多种输入设备（键盘、鼠标、VR 手柄）进行双向交互操控。
+基于 BagelGame 项目的 Unity 6.3 LTS 引擎（Input System、URP、UI Toolkit），开发工业机器人数字孪生程序。通过 **Snap7** 协议与西门子 PLC 实时通信，在 3D 场景中可视化设备状态，支持用户通过 UI 界面和 VR 手柄进行双向交互操控。
 
-### 1.2 核心目标
+### 1.2 成熟度三级定义
 
-| 目标 | 描述 |
-|------|------|
-| **实时同步** | PLC 伺服电机角度、末端工具状态在 3D 场景中实时映射，延迟 < 100ms |
-| **双向交互** | 用户操作可转换为终点位姿、末端工具指令，回写至 PLC（成熟度三级） |
-| **多模态输入** | 支持键盘/鼠标桌面模式 和 VR 手柄沉浸模式 |
-| **传感器融合** | 深度相机/激光雷达视频流实时显示与点云渲染 |
-| **工业可靠** | 断线重连、急停机制、指令校验、数据日志 |
+```mermaid
+graph LR
+    A[物理机器人] -->|Snap7 读取<br/>关节角度/工具状态| B[数字孪生 Unity]
+    B -->|3D 模型/UI 展示| C[用户]
+    C -->|UI 按钮/拖拽/VR 手柄| B
+    B -->|Snap7 写入<br/>目标位姿/工具指令| A
 
-### 1.3 成熟度三级定义
-
-根据数字孪生成熟度模型，**三级（双向交互）** 要求：
-
-```
-┌──────────────────────────────────────────────────────────┐
-│  Level 3: Bidirectional Interaction                      │
-│                                                          │
-│  物理实体 ──读取──▶ 数字孪生 ──展示──▶ 用户              │
-│  物理实体 ◀──写入── 数字孪生 ◀──操作── 用户              │
-│                                                          │
-│  • 实时数据从物理系统流向数字模型（Physical → Digital）   │
-│  • 用户通过数字模型发送指令至物理系统（Digital → Physical）│
-│  • 双向数据流闭环，支持远程操控与状态监控                 │
-└──────────────────────────────────────────────────────────┘
+    style A fill:#e74c3c,color:#fff
+    style B fill:#3498db,color:#fff
+    style C fill:#2ecc71,color:#fff
 ```
 
 ---
 
 ## 2. 需求分析
 
-### 2.1 输入需求
+### 2.1 输入输出
 
-| 编号 | 输入源 | 数据内容 | 协议/接口 | 频率 |
-|------|--------|----------|-----------|------|
-| IN-1 | PLC 伺服电机 | 各关节当前角度（6轴） | Modbus TCP / OPC UA | 20-50 Hz |
-| IN-2 | PLC 末端工具 | 工具类型（枚举）、工具状态（枚举） | Modbus TCP / OPC UA | 20-50 Hz |
-| IN-3 | 深度相机 | RGB 彩色帧 + 深度帧 | TCP 流 / ROS Bridge | 30 Hz |
-| IN-4 | 激光雷达 | 3D 点云数据 | TCP 流 / ROS Bridge | 10-30 Hz |
-| IN-5 | 键盘/鼠标 | 视角控制、关节选择与调整、位姿微调 | Unity Input System | 实时 |
-| IN-6 | VR 手柄 | 6DoF 手柄位姿、按键（握持/扳机/摇杆） | OpenXR + Input System | 实时 |
+| 方向 | 数据源/目标 | 数据内容 | 协议 |
+|------|------------|----------|------|
+| PLC → Unity | 伺服电机 | 6 轴关节当前角度 | Snap7 |
+| PLC → Unity | 末端工具 | 工具类型 + 工具状态 | Snap7 |
+| PLC → Unity | 深度相机 | RGB 帧 + 深度帧 | TCP 流 |
+| Unity → PLC | 用户指令 | 目标位姿 XYZRPY | Snap7 |
+| Unity → PLC | 用户指令 | 末端工具类型 + 状态 | Snap7 |
+| Unity → PLC | 急停 | 急停信号 | Snap7 |
+| 用户 → Unity | 键盘/鼠标/VR | UI 操作、拖拽、按钮点击 | Input System |
 
-### 2.2 输出需求
+### 2.2 功能需求
 
-| 编号 | 输出目标 | 数据内容 | 协议/接口 |
-|------|----------|----------|-----------|
-| OUT-1 | PLC | 终点位姿（Position XYZ + Rotation XYZW） | Modbus TCP / OPC UA |
-| OUT-2 | PLC | 末端工具类型（枚举） | Modbus TCP / OPC UA |
-| OUT-3 | PLC | 末端工具状态（枚举） | Modbus TCP / OPC UA |
-| OUT-4 | PLC | 运动参数（速度百分比、加速度百分比、运动类型） | Modbus TCP / OPC UA |
-| OUT-5 | PLC | 急停信号 | Modbus TCP Coil |
+| 编号 | 功能 | 说明 |
+|------|------|------|
+| F-01 | 3D 实时驱动 | 根据 PLC 关节角度实时旋转 3D 模型 |
+| F-02 | 透明预览模型 | 用户拖拽时显示半透明目标位姿模型，与实时模型区分 |
+| F-03 | 手动模式 | 通过 UI 面板拖拽关节角度或设置 XYZRPY，规划→移动 |
+| F-04 | 半自动模式 | 选择预设作业，逐步显示下一位姿，用户手动点击移动 |
+| F-05 | 自动模式 | 选择预设作业，机械臂自动依次到达各位姿完成作业 |
+| F-06 | 末端工具控制 | UI 按钮切换工具类型和状态（夹爪开合等） |
+| F-07 | Snap7 双向通信 | 通过 Snap7 读取 PLC DB 块 + 写入指令 |
+| F-08 | 传感器视频流 | 深度相机画面实时显示在 UI 面板 |
+| F-09 | 急停 | ESC 键 / UI 按钮一键急停 |
 
-### 2.3 功能需求
-
-| 编号 | 功能 | 优先级 | 说明 |
-|------|------|--------|------|
-| F-01 | 3D 机器人模型实时驱动 | P0 | 根据 PLC 关节角度实时旋转 3D 模型各关节 |
-| F-02 | 末端工具可视化 | P0 | 根据工具类型切换 3D 模型，根据状态切换颜色/动画 |
-| F-03 | PLC 双向通信 | P0 | 读取状态 + 写入指令，支持 Modbus TCP 和 OPC UA |
-| F-04 | 桌面交互模式 | P0 | 鼠标轨道相机、键盘选择关节/微调位姿 |
-| F-05 | VR 交互模式 | P1 | VR 手柄映射到末端执行器位姿，握持/扳机控制工具 |
-| F-06 | 传感器视频流显示 | P1 | 深度相机 RGB/深度画面实时显示在 UI 面板 |
-| F-07 | 点云渲染 | P1 | 激光雷达/深度相机点云在 3D 场景中渲染 |
-| F-08 | 设备状态 HUD | P0 | UI Toolkit 面板显示关节角度、位姿、工具状态、连接状态 |
-| F-09 | 指令预览与确认 | P1 | 发送前在 UI 中预览目标位姿，可选确认发送 |
-| F-10 | 急停机制 | P0 | ESC 键 / VR 菜单键一键急停 |
-| F-11 | 断线重连 | P0 | PLC 连接断开后自动重连 |
-| F-12 | 数据日志 | P2 | 记录状态历史和指令历史，支持回放分析 |
-
-### 2.4 非功能需求
+### 2.3 非功能需求
 
 | 需求 | 指标 |
 |------|------|
-| 实时性 | PLC → 3D 模型更新延迟 < 100ms |
-| 帧率 | 桌面模式 ≥ 60 FPS，VR 模式 ≥ 72 FPS |
-| 可靠性 | 连续运行 8h 无崩溃，断线 5s 内自动重连 |
-| 可扩展性 | 支持 2-7 轴机器人、多种末端工具类型 |
-| 安全性 | 指令写入前校验，急停优先级最高 |
+| 实时性 | PLC → 3D 模型延迟 < 100ms |
+| 帧率 | ≥ 60 FPS |
+| 可靠性 | 断线 5s 内自动重连 |
+| 可扩展 | 支持 2-7 轴机器人 |
 
 ---
 
 ## 3. 系统总体架构
 
-### 3.1 分层架构图
+### 3.1 分层架构
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                          用户层 (User Layer)                        │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────────┐  │
-│  │   键盘/鼠标   │  │  VR 手柄     │  │  UI 面板（状态/指令）     │  │
-│  └──────┬───────┘  └──────┬───────┘  └────────────┬─────────────┘  │
-│         │                 │                        │                │
-├─────────┼─────────────────┼────────────────────────┼────────────────┤
-│         ▼                 ▼                        ▼                │
-│                      交互层 (Interaction Layer)                     │
-│  ┌──────────────────────────────────────────────────────────────┐   │
-│  │  OrbitCameraController  │  VRInteractionMgr  │  DesktopMgr  │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-│                               │                                    │
-│                          CommandData                               │
-│                               ▼                                    │
-├────────────────────────────────────────────────────────────────────┤
-│                     核心管理层 (Core Layer)                         │
-│  ┌──────────────────────────────────────────────────────────────┐   │
-│  │           DigitalTwinManager (总调度器)                       │   │
-│  │           DataBridge (双向数据桥)                              │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-│                    │                        │                       │
-│               RobotState              CommandData                  │
-│                    ▼                        ▼                       │
-├────────────────────────────────────────────────────────────────────┤
-│              通信层 (Communication Layer)                           │
-│  ┌────────────────┐  ┌────────────────┐  ┌──────────────────────┐  │
-│  │ PLCPollingService│ │ ModbusTCPConn  │  │ SensorStreamReceiver │  │
-│  │                 │ │ OPCUAConnector │  │                      │  │
-│  └────────┬────────┘ └────────┬───────┘  └──────────┬───────────┘  │
-│           │                   │                      │             │
-├───────────┼───────────────────┼──────────────────────┼─────────────┤
-│           ▼                   ▼                      ▼             │
-│                       物理层 (Physical Layer)                       │
-│  ┌──────────────────┐  ┌────────────────┐  ┌───────────────────┐   │
-│  │   PLC 控制器      │  │  伺服电机 x6    │  │  深度相机/LiDAR   │   │
-│  │  (Modbus/OPC UA) │  │               │  │                   │   │
-│  └──────────────────┘  └────────────────┘  └───────────────────┘   │
-│                                                                    │
-│  ┌──────────────────────────────────────────────────────────────┐   │
-│  │                 机器人本体 + 末端工具                          │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-└────────────────────────────────────────────────────────────────────┘
+```mermaid
+graph TB
+    subgraph 用户层
+        UI[UI 界面<br/>手动/半自动/自动]
+        VR[VR 手柄]
+        KB[键盘/鼠标]
+    end
+
+    subgraph 交互层
+        HMI[HMI 控制器<br/>ManualPanel / SemiAutoPanel / AutoPanel]
+        CAM[轨道相机控制器]
+        VRI[VR 交互管理器]
+    end
+
+    subgraph 核心层
+        MGR[DigitalTwinManager<br/>总调度器]
+        DB[DataBridge<br/>双向数据桥]
+    end
+
+    subgraph 可视化层
+        ARM[RobotArmController<br/>实时模型驱动]
+        GHOST[GhostArmController<br/>透明预览模型]
+        TOOL[EndToolVisualizer<br/>末端工具可视化]
+        PC[PointCloudRenderer<br/>点云渲染]
+    end
+
+    subgraph 通信层
+        S7[Snap7Connector<br/>PLC 读写]
+        POLL[PLCPollingService<br/>后台轮询]
+        SENSOR[SensorStreamReceiver<br/>相机数据接收]
+    end
+
+    subgraph 物理层
+        PLC[西门子 PLC<br/>S7-1200/1500]
+        SERVO[伺服电机 ×6]
+        DCAM[深度相机]
+    end
+
+    UI --> HMI
+    VR --> VRI
+    KB --> CAM
+
+    HMI --> MGR
+    VRI --> MGR
+    CAM --> MGR
+
+    MGR --> DB
+    MGR --> ARM
+    MGR --> GHOST
+    MGR --> TOOL
+    MGR --> PC
+
+    DB --> POLL
+    POLL --> S7
+    SENSOR --> MGR
+
+    S7 --> PLC
+    PLC --> SERVO
+    DCAM --> SENSOR
 ```
 
-### 3.2 可视化层架构
+### 3.2 系统状态机
 
-```
-┌─────────────────────────────────────────────────┐
-│               可视化层 (Visualization Layer)      │
-│                                                  │
-│  ┌──────────────────────────────────────────┐    │
-│  │  RobotArmController                      │    │
-│  │  - Forward Kinematics (DH 参数)          │    │
-│  │  - 关节旋转平滑插值                       │    │
-│  │  - Gizmos 调试可视化                      │    │
-│  └──────────────────────────────────────────┘    │
-│                                                  │
-│  ┌──────────────────────────────────────────┐    │
-│  │  EndToolVisualizer                        │    │
-│  │  - 工具模型动态切换                       │    │
-│  │  - 状态颜色/动画映射                      │    │
-│  └──────────────────────────────────────────┘    │
-│                                                  │
-│  ┌──────────────────────────────────────────┐    │
-│  │  PointCloudRenderer                       │    │
-│  │  - GPU Instancing 高性能点云渲染          │    │
-│  │  - ComputeBuffer 数据传输                 │    │
-│  └──────────────────────────────────────────┘    │
-│                                                  │
-│  ┌──────────────────────────────────────────┐    │
-│  │  EquipmentStatusDisplay                   │    │
-│  │  - 世界空间 UI (Billboard)               │    │
-│  │  - 跟随机器人末端显示状态                 │    │
-│  └──────────────────────────────────────────┘    │
-└─────────────────────────────────────────────────┘
+```mermaid
+stateDiagram-v2
+    [*] --> Disconnected
+    Disconnected --> Connecting : 连接PLC
+    Connecting --> Connected : 成功
+    Connecting --> Error : 失败
+    Connected --> Manual : 切换手动模式
+    Connected --> SemiAuto : 切换半自动模式
+    Connected --> Auto : 切换自动模式
+    Manual --> SemiAuto : 模式切换
+    SemiAuto --> Auto : 模式切换
+    Auto --> Manual : 模式切换
+    SemiAuto --> Manual : 模式切换
+    Auto --> SemiAuto : 模式切换
+    Manual --> Connected : 返回
+    SemiAuto --> Connected : 返回
+    Auto --> Connected : 返回
+    Connected --> Error : 通信异常
+    Manual --> Error : 通信异常
+    SemiAuto --> Error : 通信异常
+    Auto --> Error : 通信异常
+    Error --> Reconnecting : 自动重连
+    Reconnecting --> Connected : 成功
+    Reconnecting --> Error : 失败
+    Connected --> Disconnected : 断开
+    Error --> Disconnected : 断开
+    Manual --> EmergencyStop : 急停
+    SemiAuto --> EmergencyStop : 急停
+    Auto --> EmergencyStop : 急停
+    EmergencyStop --> Connected : 复位
 ```
 
 ---
 
 ## 4. 模块详细设计
 
-### 4.1 数据模型层
+### 4.1 数据模型
 
-#### 4.1.1 RobotState（机器人状态）
-
-描述从 PLC 读取到的物理机器人当前状态。
+#### RobotState（PLC → Unity）
 
 ```
 RobotState
-├── jointAngles: float[6]          // 各关节角度（单位：度）
-├── endEffectorPosition: Vector3   // 末端执行器世界坐标（米）
-├── endEffectorRotation: Quaternion// 末端执行器姿态四元数
-├── currentToolType: EndToolType   // 当前末端工具类型
-├── currentToolState: EndToolState // 当前末端工具状态
-├── timestamp: double              // 时间戳
-├── isValid: bool                  // 数据有效性标志
-└── connectionStatus: ConnectionStatus // PLC 连接状态
+├── jointAngles: float[6]          // 各关节角度（度）
+├── endEffectorPosition: Vector3   // 末端位置 XYZ（米）
+├── endEffectorRPY: Vector3        // 末端姿态 Roll/Pitch/Yaw（度）
+├── currentToolType: EndToolType   // 当前工具类型
+├── currentToolState: EndToolState // 当前工具状态
+├── timestamp: double
+└── isValid: bool
 ```
 
-**EndToolType 枚举定义：**
-
-| 值 | 名称 | 说明 |
-|----|------|------|
-| 0 | None | 无工具 |
-| 1 | Gripper | 夹爪 |
-| 2 | Sucker | 吸盘 |
-| 3 | Welder | 焊枪 |
-| 4 | Drill | 钻头 |
-| 5 | Camera | 相机 |
-| 6 | Laser | 激光头 |
-| 99 | Custom | 自定义工具 |
-
-**EndToolState 枚举定义：**
-
-| 值 | 名称 | 说明 |
-|----|------|------|
-| 0 | Idle | 空闲 |
-| 1 | Active | 工作中 |
-| 2 | Grabbing | 抓取中 |
-| 3 | Releasing | 释放中 |
-| 4 | Error | 错误 |
-| 5 | Calibrating | 校准中 |
-
-#### 4.1.2 CommandData（指令数据）
-
-描述从数字孪生发送至 PLC 的目标指令。
+#### CommandData（Unity → PLC）
 
 ```
 CommandData
-├── targetPosition: Vector3         // 目标位置（米）
-├── targetRotation: Quaternion      // 目标姿态四元数
-├── targetToolType: EndToolType     // 目标工具类型
-├── targetToolState: EndToolState   // 目标工具状态
-├── speedPercent: float [0-100]     // 运动速度百分比
-├── accelerationPercent: float [0-100] // 加速度百分比
-├── motionType: MotionType          // 运动类型 (Joint/Linear/Circular)
-├── timestamp: double               // 时间戳
-├── sequenceNumber: int             // 序列号（用于指令追踪）
-└── priority: CommandPriority       // 优先级 (Low/Normal/High/Emergency)
+├── targetPosition: Vector3        // 目标位置 XYZ（米）
+├── targetRPY: Vector3             // 目标姿态 Roll/Pitch/Yaw（度）
+├── targetJointAngles: float[6]    // 目标关节角度（关节运动时使用）
+├── targetToolType: EndToolType
+├── targetToolState: EndToolState
+├── motionType: MotionType         // Joint / Linear
+├── speedPercent: float            // 速度百分比 0-100
+└── commandType: CommandType       // MoveTo / ToolAction / EmergencyStop
 ```
 
-**指令校验规则：**
+#### 枚举定义
 
-| 校验项 | 规则 | 失败处理 |
-|--------|------|----------|
-| 位置范围 | `|targetPosition| < 10000` | 拒绝发送，UI 提示 |
-| NaN 检查 | 各分量不为 NaN | 拒绝发送 |
-| 速度范围 | `speedPercent > 0` | 拒绝发送 |
-| 工作空间 | 不超出机器人可达范围 | 警告提示 |
+| 枚举 | 值 |
+|------|-----|
+| EndToolType | None, Gripper, Sucker, Welder, Drill, Laser, Custom |
+| EndToolState | Idle, Open, Close, Active, Error |
+| MotionType | Joint, Linear |
+| CommandType | MoveTo, ToolAction, EmergencyStop |
 
-#### 4.1.3 SensorData（传感器数据）
-
-```
-SensorData
-├── sensorType: SensorType          // 传感器类型
-├── timestamp: double               // 时间戳
-├── colorWidth/Height: int          // 彩色图分辨率
-├── colorData: byte[]               // RGB 像素数据
-├── depthWidth/Height: int          // 深度图分辨率
-├── depthData: float[]              // 深度值（米）
-├── pointCloud: Vector3[]           // 点云坐标
-├── pointCloudColors: Color[]       // 点云颜色
-└── pointCount: int                 // 有效点数
-```
-
-#### 4.1.4 DigitalTwinConfig（系统配置）
-
-以 Unity ScriptableObject 形式存储，可在编辑器中可视化配置：
+#### 作业数据结构
 
 ```
-DigitalTwinConfig (ScriptableObject)
-├── PLC 连接配置
-│   ├── plcProtocol: PLCProtocol    // Modbus TCP / OPC UA
-│   ├── plcIpAddress: string        // "192.168.1.1"
-│   ├── plcPort: int                // 502 (Modbus) / 4840 (OPC UA)
-│   ├── pollingIntervalMs: float    // 50ms → 20Hz
-│   ├── timeoutMs: int              // 3000
-│   └── reconnectDelayMs: int       // 5000
-├── 传感器配置
-│   └── sensorConfigs: SensorConfig[]
-├── 机器人配置
-│   ├── jointCount: int             // 6
-│   ├── jointMinAngles: float[]     // 各关节最小角度
-│   ├── jointMaxAngles: float[]     // 各关节最大角度
-│   └── DH 参数 (a, d, alpha)      // 正向运动学参数
-├── 可视化配置
-│   ├── modelUpdateRateHz: float    // 60
-│   ├── showJointAxes: bool
-│   ├── pointCloudPointSize: float  // 0.01
-│   └── 颜色配置
-├── 交互配置
-│   ├── cameraOrbitSpeed: float
-│   ├── cameraZoomSpeed: float
-│   └── enableVRMode: bool
-└── 日志配置
-    ├── enableDataLogging: bool
-    └── logIntervalSeconds: float
+JobDefinition
+├── jobName: string                // 作业名称（"作业1"、"作业2"...）
+├── steps: JobStep[]               // 步骤列表
+│   └── JobStep
+│       ├── stepIndex: int
+│       ├── targetPosition: Vector3   // XYZ
+│       ├── targetRPY: Vector3        // RPY
+│       ├── toolAction: EndToolState  // 到位后执行的工具动作
+│       ├── speedPercent: float
+│       └── description: string       // 步骤描述
 ```
+
+### 4.2 通信层 — Snap7
+
+#### 4.2.1 Snap7 概述
+
+采用 **Sharp7**（Snap7 的 C# 移植版本）与西门子 S7-1200/1500 PLC 通信，通过读写 **DB 块**（Data Block）实现双向数据交换。
+
+#### 4.2.2 PLC DB 块设计
+
+**DB100 — 状态数据块（PLC → Unity，只读）**
+
+| 偏移地址 | 长度 | 数据类型 | 内容 |
+|----------|------|----------|------|
+| 0.0 | 4 | Real | 关节1角度 |
+| 4.0 | 4 | Real | 关节2角度 |
+| 8.0 | 4 | Real | 关节3角度 |
+| 12.0 | 4 | Real | 关节4角度 |
+| 16.0 | 4 | Real | 关节5角度 |
+| 20.0 | 4 | Real | 关节6角度 |
+| 24.0 | 4 | Real | 末端位置 X |
+| 28.0 | 4 | Real | 末端位置 Y |
+| 32.0 | 4 | Real | 末端位置 Z |
+| 36.0 | 4 | Real | 末端姿态 Roll |
+| 40.0 | 4 | Real | 末端姿态 Pitch |
+| 44.0 | 4 | Real | 末端姿态 Yaw |
+| 48.0 | 2 | Int | 工具类型 |
+| 50.0 | 2 | Int | 工具状态 |
+| 52.0 | 2 | Int | PLC 状态字（0=空闲, 1=运动中, 2=完成, 3=错误） |
+
+**DB200 — 指令数据块（Unity → PLC，写入）**
+
+| 偏移地址 | 长度 | 数据类型 | 内容 |
+|----------|------|----------|------|
+| 0.0 | 4 | Real | 目标位置 X |
+| 4.0 | 4 | Real | 目标位置 Y |
+| 8.0 | 4 | Real | 目标位置 Z |
+| 12.0 | 4 | Real | 目标姿态 Roll |
+| 16.0 | 4 | Real | 目标姿态 Pitch |
+| 20.0 | 4 | Real | 目标姿态 Yaw |
+| 24.0 | 4 | Real | 目标关节1角度 |
+| 28.0 | 4 | Real | 目标关节2角度 |
+| 32.0 | 4 | Real | 目标关节3角度 |
+| 36.0 | 4 | Real | 目标关节4角度 |
+| 40.0 | 4 | Real | 目标关节5角度 |
+| 44.0 | 4 | Real | 目标关节6角度 |
+| 48.0 | 2 | Int | 目标工具类型 |
+| 50.0 | 2 | Int | 目标工具状态 |
+| 52.0 | 2 | Int | 运动类型 (0=Joint, 1=Linear) |
+| 54.0 | 4 | Real | 速度百分比 |
+| 58.0 | 2 | Int | 指令类型 (0=MoveTo, 1=ToolAction, 2=EmergencyStop) |
+| 60.0 | 2 | Int | 指令触发位 (写1触发，PLC执行后清零) |
+
+#### 4.2.3 Snap7 通信流程
+
+```mermaid
+sequenceDiagram
+    participant Unity as Unity (Sharp7)
+    participant PLC as PLC (S7-1200/1500)
+
+    Note over Unity,PLC: 建立连接
+    Unity->>PLC: ConnectTo(ip, rack, slot)
+    PLC-->>Unity: 连接确认
+
+    loop 轮询周期 (50ms)
+        Note over Unity,PLC: 读取状态 (Physical → Digital)
+        Unity->>PLC: DBRead(DB100, 0, 54)
+        PLC-->>Unity: 54 字节状态数据
+        Unity->>Unity: 解析 → RobotState → 更新 3D 模型
+    end
+
+    Note over Unity,PLC: 用户发送指令 (Digital → Physical)
+    Unity->>Unity: 用户点击"移动"按钮
+    Unity->>PLC: DBWrite(DB200, 0, 62) 写入指令数据
+    PLC-->>Unity: 写入确认
+    PLC->>PLC: 读取指令触发位 → 执行运动
+    PLC->>PLC: 运动完成 → 清除触发位
+```
+
+#### 4.2.4 Snap7Connector 设计
+
+```
+Snap7Connector
+├── 连接管理
+│   ├── Connect(ip, rack=0, slot=1) → bool
+│   ├── Disconnect()
+│   ├── IsConnected: bool
+│   └── 自动重连 (5s 间隔)
+├── 读取 (后台线程)
+│   ├── ReadRobotState() → RobotState
+│   │   └── client.DBRead(100, 0, 54)
+│   └── ReadPLCStatus() → int
+├── 写入
+│   ├── WriteCommand(CommandData)
+│   │   └── client.DBWrite(200, 0, 62)
+│   └── WriteEmergencyStop()
+│       └── 指令类型=2, 触发位=1
+└── 字节转换
+    ├── GetRealAt(buffer, pos) → float  // 大端 IEEE 754
+    ├── SetRealAt(buffer, pos, value)
+    ├── GetIntAt(buffer, pos) → short
+    └── SetIntAt(buffer, pos, value)
+```
+
+### 4.3 可视化层
+
+#### 4.3.1 RobotArmController（实时模型）
+
+- 绑定 6 个关节 Transform，根据 `RobotState.jointAngles` 实时旋转
+- 使用 `Mathf.LerpAngle()` 平滑插值
+- 正常材质显示，代表物理机器人的真实位置
+
+#### 4.3.2 GhostArmController（透明预览模型）
+
+- 与实时模型结构完全相同的第二套机器人模型
+- 使用**半透明材质**（alpha = 0.3-0.5），与实时模型区分
+- 用户拖拽关节角度或 XYZRPY 时，**只驱动透明模型**到目标位姿
+- 用户点击"规划"后显示运动轨迹线
+- 用户点击"移动"后，指令发送到 PLC，实时模型开始运动
+- 当实时模型到达目标位姿后，透明模型隐藏
+
+```mermaid
+graph LR
+    A[用户拖拽 XYZRPY<br/>或关节角度] --> B[透明模型<br/>移动到目标位姿]
+    B --> C{用户点击<br/>规划按钮}
+    C --> D[显示轨迹预览线]
+    D --> E{用户点击<br/>移动按钮}
+    E --> F[Snap7 写入<br/>目标位姿到 PLC]
+    F --> G[实时模型<br/>跟随物理机器人运动]
+    G --> H[到达目标 → 隐藏透明模型]
+
+    style B fill:#3498db,color:#fff,stroke-dasharray: 5 5
+    style G fill:#e74c3c,color:#fff
+```
+
+#### 4.3.3 EndToolVisualizer
+
+- 根据 `EndToolType` 切换工具 3D 预制体
+- 根据 `EndToolState` 更新状态颜色指示灯（绿=Open/Active, 灰=Idle, 红=Error）
+
+#### 4.3.4 PointCloudRenderer
+
+- GPU Instancing 渲染深度相机点云
+- URP 兼容自定义 Shader
+
+### 4.4 核心管理层
+
+#### DigitalTwinManager
+
+```mermaid
+graph TB
+    MGR[DigitalTwinManager]
+
+    MGR -->|初始化| INIT[创建 Snap7Connector<br/>初始化轮询服务<br/>绑定 UI 事件]
+    MGR -->|PLC状态更新| VIS[更新实时模型<br/>更新工具可视化<br/>更新 UI 数据]
+    MGR -->|用户指令| CMD[校验指令<br/>写入 PLC<br/>更新透明模型]
+    MGR -->|急停| STOP[立即写入急停<br/>停止所有运动]
+    MGR -->|模式切换| MODE[切换 手动/半自动/自动<br/>更新 UI 面板]
+```
+
+#### DataBridge
+
+- **Physical → Digital**：PLC 状态 → 更新实时 3D 模型 + UI
+- **Digital → Physical**：用户操作 → 生成 CommandData → Snap7 写入 PLC
+- 维护状态历史队列（最近 1000 条）
 
 ---
 
-### 4.2 通信层
+## 5. 人机交互界面设计
 
-#### 4.2.1 IPLCConnector 接口
+### 5.1 界面总体布局
 
-所有 PLC 通信协议的抽象接口：
+```mermaid
+graph TB
+    subgraph 顶部栏
+        CONN[连接状态指示灯 + IP]
+        MODE_TAB["模式选项卡: [手动] [半自动] [自动]"]
+        ESTOP["[急停] 按钮 (红色)"]
+    end
 
+    subgraph 左侧面板 - 模式控制区
+        MP[手动/半自动/自动面板<br/>根据模式切换显示]
+    end
+
+    subgraph 中央区域
+        VIEW3D["3D 视图<br/>实时模型(不透明) + 目标模型(透明)<br/>点云 + 轨迹线"]
+    end
+
+    subgraph 右侧面板 - 状态监控区
+        JOINT_DISP["关节角度实时显示<br/>J1-J6 数值 + 进度条"]
+        EE_DISP["末端位姿实时显示<br/>X Y Z R P Y"]
+        TOOL_DISP["工具状态显示"]
+        CAM_FEED["相机画面"]
+    end
+
+    subgraph 底部栏
+        HELP["快捷键提示"]
+    end
 ```
-<<interface>> IPLCConnector
-├── Properties
-│   └── Status: ConnectionStatus (只读)
-├── Events
-│   ├── OnConnectionStatusChanged(ConnectionStatus)
-│   ├── OnRobotStateReceived(RobotState)
-│   └── OnError(string)
-├── Methods
-│   ├── ConnectAsync(ip, port) → bool
-│   ├── DisconnectAsync()
-│   ├── ReadRobotStateAsync() → RobotState
-│   ├── WriteCommandAsync(CommandData) → bool
-│   └── WriteEmergencyStopAsync() → bool
-└── IDisposable
+
+### 5.2 手动界面（Manual Panel）
+
+用户可自由控制机械臂的每个关节或直接设置末端 XYZRPY 位姿。
+
+#### 界面元素
+
+```mermaid
+graph TB
+    subgraph 手动控制面板
+        subgraph 关节轴角度面板
+            J1["J1 滑块 [-180°, 180°] + 输入框"]
+            J2["J2 滑块 [-180°, 180°] + 输入框"]
+            J3["J3 滑块 [-180°, 180°] + 输入框"]
+            J4["J4 滑块 [-180°, 180°] + 输入框"]
+            J5["J5 滑块 [-180°, 180°] + 输入框"]
+            J6["J6 滑块 [-360°, 360°] + 输入框"]
+        end
+
+        subgraph 末端位姿面板
+            PX["X 输入框 (米)"]
+            PY["Y 输入框 (米)"]
+            PZ["Z 输入框 (米)"]
+            RR["Roll 输入框 (度)"]
+            RP["Pitch 输入框 (度)"]
+            RY["Yaw 输入框 (度)"]
+        end
+
+        subgraph 速度设置
+            SPD["速度百分比滑块 [1%-100%]"]
+        end
+
+        subgraph 末端工具按钮
+            TOOL_SEL["工具选择下拉框<br/>夹爪/吸盘/焊枪/..."]
+            TOOL_OPEN["[打开] 按钮"]
+            TOOL_CLOSE["[关闭] 按钮"]
+        end
+
+        subgraph 操作按钮
+            BTN_PLAN["[规划] 按钮<br/>显示透明模型到目标位姿<br/>+ 轨迹预览线"]
+            BTN_MOVE["[移动] 按钮<br/>将目标位姿发送给 PLC"]
+            BTN_HOME["[回零] 按钮<br/>回到初始位姿"]
+        end
+    end
 ```
 
-#### 4.2.2 Modbus TCP 连接器
+#### 手动模式操作流程
 
-**寄存器映射表（Holding Registers）：**
+```mermaid
+sequenceDiagram
+    actor User as 用户
+    participant UI as 手动界面
+    participant Ghost as 透明模型
+    participant MGR as DigitalTwinManager
+    participant PLC as PLC (Snap7)
+    participant Real as 实时模型
 
-| 起始地址 | 寄存器数 | 数据类型 | 内容 | 方向 |
-|----------|----------|----------|------|------|
-| HR 0 | 12 | 6×float32 | 关节角度 J1-J6 | PLC → Unity |
-| HR 12 | 6 | 3×float32 | 末端位置 XYZ | PLC → Unity |
-| HR 18 | 8 | 4×float32 | 末端姿态 XYZW | PLC → Unity |
-| HR 26 | 2 | 2×int16 | 工具类型 + 状态 | PLC → Unity |
-| HR 100 | 6 | 3×float32 | 目标位置 XYZ | Unity → PLC |
-| HR 106 | 8 | 4×float32 | 目标姿态 XYZW | Unity → PLC |
-| HR 120 | 2 | 2×int16 | 目标工具类型 + 状态 | Unity → PLC |
-| HR 122 | 2 | 2×int16 | 速度% + 加速度% | Unity → PLC |
+    User->>UI: 拖动 J1 滑块 到 45°<br/>或输入 XYZ RPY 值
+    UI->>Ghost: 透明模型旋转到目标位姿
+    Note over Ghost: 半透明显示目标位置
 
-**线圈映射表（Coils）：**
+    User->>UI: 点击 [规划]
+    UI->>Ghost: 显示从当前位姿到目标位姿的轨迹线
+    Note over Ghost: 轨迹线可视化预览
 
-| 地址 | 内容 | 方向 |
+    User->>UI: 点击 [移动]
+    UI->>MGR: 生成 CommandData (XYZRPY + 关节角度)
+    MGR->>MGR: 校验指令合法性
+    MGR->>PLC: DBWrite(DB200) 写入目标位姿
+    PLC->>PLC: 执行运动
+
+    loop PLC 运动中
+        PLC-->>MGR: DBRead(DB100) 实时状态
+        MGR->>Real: 更新实时模型位姿
+    end
+
+    PLC-->>MGR: 状态字 = 完成
+    MGR->>Ghost: 隐藏透明模型
+    MGR->>UI: 更新"运动完成"提示
+```
+
+#### 关节 vs 位姿输入联动
+
+- 用户修改**关节角度** → 通过正向运动学(FK)计算末端 XYZRPY → 自动更新位姿输入框 → 透明模型移动
+- 用户修改**XYZRPY** → 通过逆向运动学(IK)计算关节角度 → 自动更新关节滑块 → 透明模型移动
+- 两种输入方式互相联动，实时同步
+
+### 5.3 半自动界面（Semi-Auto Panel）
+
+用户选择预设作业，系统逐步展示下一个目标位姿，用户手动确认后执行每一步。
+
+#### 界面元素
+
+```mermaid
+graph TB
+    subgraph 半自动控制面板
+        subgraph 作业选择
+            JOB_SEL["作业下拉框<br/>执行作业1 / 执行作业2 / ..."]
+            JOB_LOAD["[加载] 按钮"]
+        end
+
+        subgraph 当前步骤信息
+            STEP_IDX["当前步骤: 第 2/5 步"]
+            STEP_DESC["步骤描述: '移动到抓取位置'"]
+            NEXT_POS["下一步位姿:<br/>X: 0.500  Y: 0.200  Z: 0.800<br/>R: 0°  P: 90°  Y: 0°"]
+        end
+
+        subgraph 速度设置
+            SPD2["速度百分比滑块 [1%-100%]"]
+        end
+
+        subgraph 末端工具按钮
+            TOOL_SEL2["工具选择下拉框"]
+            TOOL_OPEN2["[打开] 按钮"]
+            TOOL_CLOSE2["[关闭] 按钮"]
+        end
+
+        subgraph 操作按钮
+            BTN_PLAN2["[规划] 按钮<br/>透明模型显示下一步位姿"]
+            BTN_MOVE2["[移动] 按钮<br/>执行当前步骤<br/>完成后自动加载下一步"]
+            BTN_SKIP["[跳过] 按钮<br/>跳过当前步骤"]
+            BTN_RESET2["[重置] 按钮<br/>回到第一步"]
+        end
+
+        subgraph 进度条
+            PROGRESS["步骤进度条: ████░░░░░░ 2/5"]
+        end
+    end
+```
+
+#### 半自动模式操作流程
+
+```mermaid
+sequenceDiagram
+    actor User as 用户
+    participant UI as 半自动界面
+    participant Ghost as 透明模型
+    participant MGR as DigitalTwinManager
+    participant PLC as PLC (Snap7)
+
+    User->>UI: 选择"执行作业1" → 点击 [加载]
+    UI->>UI: 加载作业定义 (5个步骤)
+    UI->>UI: 显示 "第 1/5 步" + 目标位姿
+
+    User->>UI: 点击 [规划]
+    UI->>Ghost: 透明模型移动到第1步位姿 + 轨迹线
+
+    User->>UI: 点击 [移动]
+    MGR->>PLC: 写入第1步目标位姿
+    PLC->>PLC: 执行运动
+    PLC-->>MGR: 运动完成
+
+    UI->>UI: 自动加载第2步<br/>显示 "第 2/5 步" + 目标位姿
+    Note over UI: 等待用户手动点击 [移动]
+
+    User->>UI: 点击 [规划]
+    UI->>Ghost: 透明模型移动到第2步位姿
+
+    User->>UI: 点击 [移动]
+    MGR->>PLC: 写入第2步目标位姿
+    PLC->>PLC: 执行运动
+
+    Note over UI,PLC: ... 重复直到第5步完成 ...
+
+    UI->>UI: 显示 "作业完成!"
+```
+
+### 5.4 自动界面（Auto Panel）
+
+用户选择预设作业后，机械臂自动依次执行所有步骤，无需手动确认每一步。
+
+#### 界面元素
+
+```mermaid
+graph TB
+    subgraph 自动控制面板
+        subgraph 作业选择
+            JOB_SEL3["作业下拉框<br/>执行作业1 / 执行作业2 / ..."]
+        end
+
+        subgraph 速度设置
+            SPD3["速度百分比滑块 [1%-100%]"]
+        end
+
+        subgraph 末端工具按钮
+            TOOL_SEL3["工具选择下拉框"]
+            TOOL_OPEN3["[打开] 按钮"]
+            TOOL_CLOSE3["[关闭] 按钮"]
+        end
+
+        subgraph 操作按钮
+            BTN_START["[开始] 按钮 (绿色)<br/>开始自动执行作业"]
+            BTN_PAUSE["[暂停] 按钮 (黄色)<br/>暂停在当前步骤完成后"]
+            BTN_STOP["[停止] 按钮 (红色)<br/>停止作业回到待机"]
+        end
+
+        subgraph 执行状态
+            STATUS["执行状态: 运行中 / 已暂停 / 已完成"]
+            CUR_STEP["当前步骤: 第 3/5 步"]
+            CUR_POS["当前目标: X:0.5 Y:0.2 Z:0.8 R:0 P:90 Y:0"]
+            PROGRESS3["进度条: ██████░░░░ 3/5"]
+        end
+
+        subgraph 作业步骤列表
+            LIST["步骤1: 移动到A点 ✓ 已完成<br/>步骤2: 夹爪关闭 ✓ 已完成<br/>步骤3: 移动到B点 ● 执行中<br/>步骤4: 夹爪打开 ○ 待执行<br/>步骤5: 回到原点 ○ 待执行"]
+        end
+    end
+```
+
+#### 自动模式操作流程
+
+```mermaid
+sequenceDiagram
+    actor User as 用户
+    participant UI as 自动界面
+    participant MGR as DigitalTwinManager
+    participant PLC as PLC (Snap7)
+    participant Real as 实时模型
+
+    User->>UI: 选择"执行作业1"
+    UI->>UI: 加载作业 (5个步骤)
+    UI->>UI: 显示步骤列表
+
+    User->>UI: 点击 [开始]
+    UI->>UI: 状态 → "运行中"
+
+    loop 步骤 i = 1 to 5
+        MGR->>PLC: 写入第 i 步目标位姿
+        UI->>UI: 步骤 i 标记 "● 执行中"
+        PLC->>PLC: 执行运动
+
+        loop 等待完成
+            PLC-->>MGR: 状态字 = 运动中
+            MGR->>Real: 更新实时模型
+            MGR->>UI: 更新进度
+        end
+
+        PLC-->>MGR: 状态字 = 完成
+        UI->>UI: 步骤 i 标记 "✓ 已完成"
+
+        alt 有工具动作
+            MGR->>PLC: 写入工具指令
+            PLC->>PLC: 执行工具动作
+            PLC-->>MGR: 工具动作完成
+        end
+
+        alt 用户点击暂停
+            UI->>UI: 当前步骤完成后暂停
+            UI->>UI: 状态 → "已暂停"
+            Note over User: 等待用户点击 [开始] 继续
+        end
+    end
+
+    UI->>UI: 状态 → "已完成"
+    UI->>UI: 显示 "作业完成!"
+```
+
+### 5.5 三种模式对比
+
+| 特性 | 手动模式 | 半自动模式 | 自动模式 |
+|------|----------|-----------|----------|
+| 位姿来源 | 用户手动输入/拖拽 | 预设作业步骤 | 预设作业步骤 |
+| 透明模型预览 | 实时跟随用户拖拽 | 显示下一步位姿 | 不显示（或显示当前步骤） |
+| 规划按钮 | 有 | 有 | 无 |
+| 移动按钮 | 有（每次手动点击） | 有（每步手动点击） | 自动执行 |
+| 执行控制 | 单次移动 | 逐步移动 | 连续自动执行 |
+| 暂停/停止 | 无 | 无 | 有 |
+| 作业下拉框 | 无 | 有 | 有 |
+| 关节角度滑块 | 有（可拖拽） | 无（只读显示） | 无（只读显示） |
+| XYZRPY 输入框 | 有（可编辑） | 无（只读显示） | 无（只读显示） |
+| 末端工具按钮 | 有 | 有 | 有 |
+| 适用场景 | 调试、示教、精确定位 | 首次运行新作业验证 | 批量生产作业 |
+
+### 5.6 公共 UI 元素
+
+#### 顶部栏（所有模式共用）
+
+| 元素 | 类型 | 说明 |
 |------|------|------|
-| Coil 0 | 急停信号 | Unity → PLC |
-| Coil 1 | 指令执行触发 | Unity → PLC |
-
-**Modbus TCP 帧格式：**
-
-```
-┌──────────┬──────────┬──────────┬──────────┬──────────────────┐
-│ 事务ID   │ 协议ID   │ 长度     │ 单元ID   │ PDU              │
-│ 2 bytes  │ 2 bytes  │ 2 bytes  │ 1 byte   │ 功能码 + 数据    │
-│          │ (0x0000) │          │ (0x01)   │                  │
-└──────────┴──────────┴──────────┴──────────┴──────────────────┘
-```
-
-**float32 ↔ Registers 转换规则：**
-- 大端字节序（Big-Endian）
-- 1 个 float32 = 2 个 Holding Register
-- Register[i] = 高16位, Register[i+1] = 低16位
-
-#### 4.2.3 OPC UA 连接器
-
-**节点 ID 映射表：**
-
-| 逻辑名称 | OPC UA Node ID | 数据类型 |
-|----------|----------------|----------|
-| 关节1角度 | `ns=2;s=Robot.Joint0.Angle` | Float |
-| 关节2角度 | `ns=2;s=Robot.Joint1.Angle` | Float |
-| ... | ... | ... |
-| 关节6角度 | `ns=2;s=Robot.Joint5.Angle` | Float |
-| 末端位置X | `ns=2;s=Robot.EndEffector.Position.X` | Float |
-| 末端位置Y | `ns=2;s=Robot.EndEffector.Position.Y` | Float |
-| 末端位置Z | `ns=2;s=Robot.EndEffector.Position.Z` | Float |
-| 末端姿态X | `ns=2;s=Robot.EndEffector.Rotation.X` | Float |
-| 末端姿态Y | `ns=2;s=Robot.EndEffector.Rotation.Y` | Float |
-| 末端姿态Z | `ns=2;s=Robot.EndEffector.Rotation.Z` | Float |
-| 末端姿态W | `ns=2;s=Robot.EndEffector.Rotation.W` | Float |
-| 工具类型 | `ns=2;s=Robot.Tool.Type` | Int32 |
-| 工具状态 | `ns=2;s=Robot.Tool.State` | Int32 |
-| 目标位置X | `ns=2;s=Robot.Target.Position.X` | Float |
-| ... | ... | ... |
-| 急停 | `ns=2;s=Robot.EmergencyStop` | Boolean |
-
-**通信流程：**
-
-```
-Hello → Acknowledge → OpenSecureChannel → CreateSession
-    → ActivateSession → Read/Write/Subscribe → CloseSession
-```
-
-建议生产环境采用 OPC Foundation .NET Standard SDK 或 Unified Automation SDK。
-
-#### 4.2.4 PLCPollingService
-
-后台轮询服务，运行在独立线程：
-
-```
-PLCPollingService (MonoBehaviour)
-├── 初始化
-│   └── 根据 DigitalTwinConfig.plcProtocol 创建对应 Connector
-├── 轮询循环 (后台 Task)
-│   ├── 检查连接状态
-│   │   └── 若断开 → 等待 reconnectDelay → 重连
-│   ├── ReadRobotStateAsync()
-│   ├── 通过 MainThreadDispatcher 回调主线程
-│   └── 等待 pollingInterval
-├── 指令发送
-│   ├── SendCommandAsync(CommandData)
-│   └── SendEmergencyStopAsync()
-└── 生命周期
-    └── OnDestroy → 停止轮询，释放连接
-```
-
-**状态机：**
-
-```
-Disconnected ──ConnectAsync()──▶ Connecting
-Connecting ──成功──▶ Connected
-Connecting ──失败──▶ Error
-Connected ──通信异常──▶ Error
-Error ──等待后重连──▶ Reconnecting
-Reconnecting ──成功──▶ Connected
-Reconnecting ──失败──▶ Error
-任意状态 ──DisconnectAsync()──▶ Disconnected
-```
-
-#### 4.2.5 SensorStreamReceiver
-
-传感器数据接收服务：
-
-```
-SensorStreamReceiver (MonoBehaviour)
-├── TCP 服务端监听 (可配置端口)
-├── 帧协议
-│   ├── Header: [4B 帧类型][4B 载荷长度]
-│   ├── 帧类型 0x01 = 彩色帧 (RGB24)
-│   ├── 帧类型 0x02 = 深度帧 (float32[])
-│   └── 帧类型 0x03 = 点云 (每点 24B: XYZ+RGB, 6×float32)
-├── 纹理更新
-│   ├── colorTexture: Texture2D (RGB24)
-│   └── depthTexture: Texture2D (RFloat)
-└── 事件
-    ├── OnColorFrameReceived(Texture2D)
-    ├── OnDepthFrameReceived(Texture2D)
-    └── OnDataReceived(SensorData)
-```
-
-#### 4.2.6 MainThreadDispatcher
-
-将后台线程回调安全分发到 Unity 主线程：
-
-```
-MainThreadDispatcher (MonoBehaviour, DontDestroyOnLoad)
-├── static Queue<Action> 线程安全队列
-├── Enqueue(Action) — 后台线程调用
-└── Update() — 主线程逐帧执行队列中的 Action
-```
-
----
-
-### 4.3 3D 可视化层
-
-#### 4.3.1 RobotArmController
-
-核心 3D 模型控制器，驱动机器人臂各关节旋转。
-
-**设计要点：**
-
-| 要素 | 设计 |
-|------|------|
-| 关节绑定 | 在 Inspector 中拖拽 6 个关节 Transform |
-| 旋转轴配置 | 每关节独立配置旋转轴（X/Y/Z）及方向 |
-| 平滑插值 | `Mathf.LerpAngle()` 平滑过渡，可配速度 |
-| DH 正向运动学 | 支持 DH 参数计算末端位姿（用于校验） |
-| Gizmos | 编辑器中显示各关节轴线和末端位置 |
-
-**正向运动学（FK）算法：**
-
-```
-输入：θ1, θ2, ... θ6 (关节角度)
-      a[], d[], α[] (DH 参数)
-
-T = I (单位矩阵)
-For i = 1 to 6:
-    Ti = DH_Matrix(θi, di, ai, αi)
-    T = T × Ti
-
-输出：T 的平移分量 = 末端位置, T 的旋转分量 = 末端姿态
-
-DH_Matrix(θ, d, a, α):
-┌ cos(θ)  -sin(θ)cos(α)   sin(θ)sin(α)  a·cos(θ) ┐
-│ sin(θ)   cos(θ)cos(α)  -cos(θ)sin(α)  a·sin(θ) │
-│ 0        sin(α)         cos(α)         d        │
-└ 0        0              0              1        ┘
-```
-
-**关节轴配置数据结构：**
-
-```
-JointAxisConfig
-├── axis: RotationAxis (X/Y/Z)
-└── inverted: bool
-```
-
-#### 4.3.2 EndToolVisualizer
-
-末端工具可视化管理器：
-
-```
-EndToolVisualizer
-├── 工具预制体映射
-│   ├── Gripper → GripperPrefab
-│   ├── Sucker → SuckerPrefab
-│   ├── Welder → WelderPrefab
-│   └── ...
-├── 工具切换逻辑
-│   ├── 销毁当前工具实例
-│   └── 实例化新工具预制体到 ToolMountPoint
-├── 状态可视化
-│   ├── Idle → 灰色指示灯
-│   ├── Active → 绿色指示灯
-│   ├── Error → 红色指示灯
-│   ├── Calibrating → 黄色指示灯
-│   └── 通过 MaterialPropertyBlock 更新 _BaseColor
-└── 动画驱动
-    └── Animator.SetInteger("ToolState", stateValue)
-```
-
-#### 4.3.3 PointCloudRenderer
-
-GPU 加速点云渲染器：
-
-```
-PointCloudRenderer
-├── 数据缓冲
-│   ├── _positionBuffer: ComputeBuffer (float3 × maxPoints)
-│   ├── _colorBuffer: ComputeBuffer (float4 × maxPoints)
-│   └── _argsBuffer: ComputeBuffer (IndirectArguments)
-├── 渲染方式
-│   └── Graphics.DrawMeshInstancedIndirect()
-├── Shader
-│   ├── 程序化实例 (procedural:setup)
-│   ├── Billboard 面向相机的四边形
-│   └── 圆形裁剪 (discard 超出半径像素)
-├── 参数
-│   ├── _PointSize: 点大小
-│   ├── _MinDepth / _MaxDepth: 深度过滤
-│   └── _ClipBounds: 空间裁剪
-└── 性能
-    └── 最大 50 万点，超出时降采样
-```
-
-**PointCloud Shader 结构 (URP 兼容)：**
-
-```hlsl
-Shader "DigitalTwin/PointCloud"
-├── Properties: _PointSize, _BaseColor
-├── SubShader: Tags { "RenderPipeline"="UniversalPipeline" }
-├── Pass: "UniversalForward"
-│   ├── StructuredBuffer<float3> _Positions
-│   ├── StructuredBuffer<float4> _Colors
-│   ├── Vertex: 将实例 ID 映射到世界位置 + Billboard 偏移
-│   └── Fragment: 圆形裁剪 + 输出颜色
-```
-
-#### 4.3.4 EquipmentStatusDisplay
-
-机器人上方的世界空间浮动 UI：
-
-```
-EquipmentStatusDisplay
-├── UI Toolkit UIDocument (世界空间渲染模式)
-├── 跟随目标 Transform + 偏移
-├── Billboard 朝向主相机
-├── 显示内容
-│   ├── 连接状态指示灯
-│   ├── 6 轴关节角度概览
-│   ├── 工具类型和状态
-│   └── 末端位置坐标
-└── 复用 BagelGame 的 UI Toolkit 主题系统
-```
-
----
-
-### 4.4 交互层
-
-#### 4.4.1 OrbitCameraController（轨道相机）
-
-桌面模式的 3D 场景导航：
-
-| 操作 | 输入 | 功能 |
-|------|------|------|
-| 旋转 | 鼠标右键 + 拖拽 | 围绕目标点旋转视角 |
-| 平移 | 鼠标中键 + 拖拽 | 平移观察点 |
-| 缩放 | 鼠标滚轮 | 拉近/推远 |
-| 聚焦 | F 键 | 聚焦到机器人基座 |
-| 重置 | R 键 | 恢复默认视角 |
-
-**参数：**
-
-```
-OrbitCameraController
-├── 旋转速度: 5°/s
-├── 垂直角度范围: [-80°, 80°]
-├── 距离范围: [0.5m, 50m]
-├── 平移速度: 0.5 m/s
-└── 平滑系数: 10 (Lerp)
-```
-
-#### 4.4.2 VRInteractionManager（VR 交互）
-
-VR 手柄操控机器人末端执行器：
-
-**手柄映射表：**
-
-| VR 输入 | OpenXR 绑定 | 功能 |
-|---------|-------------|------|
-| 右手手柄位姿 | `<XRController>{RightHand}/pointerPosition` | 映射为末端目标位姿 |
-| 右手握持键 | `<XRController>{RightHand}/grip` | 开始/结束位姿映射 |
-| 右手扳机键 | `<XRController>{RightHand}/trigger` | 工具抓取/释放 |
-| 左手摇杆 | `<XRController>{LeftHand}/thumbstick` | 场景导航移动 |
-| 右手摇杆 | `<XRController>{RightHand}/thumbstick` | 速度调节 |
-| 菜单键 | `<XRController>{LeftHand}/menu` | 急停 |
-
-**操控流程：**
-
-```
-1. 用户按住右手 Grip（握持度 > 0.8）
-   → 记录 Controller 起始位姿
-   → 记录机器人末端当前位姿
-
-2. 持续追踪 Controller 位移 ΔPos 和旋转 ΔRot
-   → targetPosition = startPos + ΔPos × positionScale
-   → targetRotation = ΔRot × startRotation
-   → 实时发送 CommandData 到 PLC
-
-3. 用户松开 Grip（握持度 < 0.2）
-   → 发送最终 CommandData
-   → 停止追踪
-
-4. 用户按下 Trigger（扳机度 > 0.8）
-   → 发送 ToolState = Grabbing
-
-5. 用户松开 Trigger（扳机度 < 0.2）
-   → 发送 ToolState = Idle
-```
-
-**控制模式：**
-
-| 模式 | 说明 |
-|------|------|
-| DirectMapping | 手柄世界位姿直接映射到机器人末端 |
-| RelativeOffset | 手柄位移叠加到当前末端位姿上 |
-
-#### 4.4.3 DesktopInteractionManager（桌面交互）
-
-键盘 + 鼠标操控：
-
-**快捷键映射表：**
-
-| 按键 | 功能 |
-|------|------|
-| 鼠标左键点击 | 选择关节（射线检测） |
-| 数字键 1-6 | 直接选择对应关节 |
-| Q / E | 减少/增加选中关节角度 |
-| 方向键 ↑↓←→ | 末端位置 XZ 平面微调 |
-| PageUp / PageDown | 末端位置 Y 轴微调 |
-| I / K | 末端旋转 X 轴 |
-| J / L | 末端旋转 Y 轴 |
-| U / O | 末端旋转 Z 轴 |
-| ESC | 急停 |
-| Delete | 取消选择 |
-
-**步进参数：**
-- 位置步进：0.01 m/帧
-- 旋转步进：1°/帧
-- 关节调整速度：30°/s
-
----
-
-### 4.5 核心管理层
-
-#### 4.5.1 DigitalTwinManager（总调度器）
-
-系统中枢，协调所有子模块：
-
-```
-DigitalTwinManager (MonoBehaviour)
-├── 初始化流程 (Start)
-│   ├── 初始化 PLCPollingService
-│   ├── 初始化 SensorStreamReceiver[]
-│   ├── 绑定交互事件
-│   ├── 设置相机目标
-│   ├── 检测 VR/Desktop 模式
-│   └── 自动连接 PLC（若配置）
-├── 事件处理
-│   ├── HandleStateUpdated(RobotState)
-│   │   ├── → RobotArmController.UpdateFromState()
-│   │   ├── → EndToolVisualizer.UpdateTool()
-│   │   ├── → EquipmentStatusDisplay.UpdateDisplay()
-│   │   └── → UIController.UpdateRobotState()
-│   ├── HandleSensorData(SensorData)
-│   │   └── → PointCloudRenderer.UpdatePointCloud()
-│   ├── HandleUserCommand(CommandData)
-│   │   ├── → DataBridge.UpdateDigitalCommand()
-│   │   ├── → UIController.UpdateCommandPreview()
-│   │   └── → PLCPollingService.SendCommandAsync()
-│   ├── HandleEmergencyStop()
-│   │   └── → PLCPollingService.SendEmergencyStopAsync()
-│   └── HandleToolStateRequest(EndToolState)
-│       └── → 构建 CommandData 并发送
-└── 生命周期
-    └── OnDestroy → DisconnectAsync()
-```
-
-**模式切换逻辑：**
-
-```
-if (config.enableVRMode && VR 设备已连接):
-    启用 VRInteractionManager
-    禁用 OrbitCameraController
-    禁用 DesktopInteractionManager
-else:
-    禁用 VRInteractionManager
-    启用 OrbitCameraController
-    启用 DesktopInteractionManager
-```
-
-#### 4.5.2 DataBridge（双向数据桥）
-
-实现成熟度三级的核心——双向数据流：
-
-```
-DataBridge
-├── 物理 → 数字方向
-│   ├── UpdatePhysicalState(RobotState)
-│   ├── 存入 stateHistory (Queue, 最大 1000 条)
-│   └── 触发 OnPhysicalStateUpdated 事件
-├── 数字 → 物理方向
-│   ├── UpdateDigitalCommand(CommandData)
-│   ├── 存入 commandHistory (Queue, 最大 1000 条)
-│   └── 触发 OnDigitalCommandUpdated 事件
-├── 同步偏差检测
-│   ├── 比较 latestState.endEffectorPosition 与 latestCommand.targetPosition
-│   ├── 偏差 > 0.1m 时触发 OnSyncDivergenceDetected
-│   └── 用于告警或自动校准
-└── 历史查询
-    ├── GetStateHistory() → RobotState[]
-    ├── GetCommandHistory() → CommandData[]
-    └── ClearHistory()
-```
-
----
-
-### 4.6 UI 层
-
-#### 4.6.1 整体布局
-
-采用 UI Toolkit (UXML + USS) 构建，复用 BagelGame 的 UI Toolkit 经验。
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│  [●] Connected  192.168.1.1:502        [EMERGENCY STOP!]    │  ← 顶栏
-├────────────┬─────────────────────────────┬───────────────────┤
-│            │                             │                   │
-│  关节角度   │                             │  指令预览         │
-│  J1: 45.0° │                             │  目标位置:        │
-│  ████░░░░  │                             │  X:0.500          │
-│  J2: -30.0°│        3D 视图区域          │  Y:0.200          │
-│  ░░░████░░ │     (机器人 + 点云)          │  Z:0.800          │
-│  J3: 90.0° │                             │  目标姿态:        │
-│  ████████░ │                             │  Rx:0  Ry:90      │
-│  ...       │                             │  速度: 50%        │
-│            │                             │                   │
-│  末端执行器 │                             │  传感器画面       │
-│  位置: ... │                             │  ┌─────────────┐  │
-│  姿态: ... │                             │  │ RGB 画面     │  │
-│  工具: 夹爪│                             │  ├─────────────┤  │
-│  状态: 工作│                             │  │ 深度画面     │  │
-│            │                             │  └─────────────┘  │
-├────────────┴─────────────────────────────┴───────────────────┤
-│  F:聚焦  R:重置  1-6:选关节  Q/E:调整  ESC:急停  方向键:移动  │  ← 底栏
-└──────────────────────────────────────────────────────────────┘
-```
-
-#### 4.6.2 UI 元素清单
-
-| 元素名 | 类型 | 绑定数据 |
-|--------|------|----------|
-| `connection-indicator` | VisualElement | ConnectionStatus → 颜色 |
-| `connection-status` | Label | "Connected" / "Disconnected" |
-| `plc-address` | Label | IP:Port |
-| `joint-{0-5}-label` | Label | "J{n}: {angle}°" |
-| `joint-{0-5}-bar` | VisualElement | 角度归一化 → 宽度百分比 |
-| `ee-position` | Label | "X:{x} Y:{y} Z:{z}" |
-| `ee-rotation` | Label | "Rx:{rx} Ry:{ry} Rz:{rz}" |
-| `tool-type` | Label | EndToolType 名称 |
-| `tool-state` | Label | EndToolState 名称 |
-| `target-position` | Label | 目标位置 |
-| `target-rotation` | Label | 目标姿态 |
-| `command-speed` | Label | 速度百分比 |
-| `sensor-status` | Label | 传感器状态 |
-| `color-feed` | VisualElement | RGB 纹理背景 |
-| `depth-feed` | VisualElement | 深度纹理背景 |
-| `notification-panel` | VisualElement | 通知/告警 |
-| `notification-text` | Label | 通知文本 |
-
-#### 4.6.3 样式设计
+| 连接指示灯 | VisualElement | 绿=已连接, 黄=连接中, 红=错误, 灰=断开 |
+| PLC 地址 | Label | "192.168.1.1 Rack:0 Slot:1" |
+| 模式选项卡 | TabView | [手动] [半自动] [自动] 三个选项卡切换 |
+| 急停按钮 | Button | 红色大按钮，点击立即发送急停到 PLC |
+
+#### 右侧状态面板（所有模式共用）
+
+| 元素 | 类型 | 绑定数据 |
+|------|------|----------|
+| J1-J6 角度 | Label + 进度条 | `RobotState.jointAngles[i]` |
+| 末端 X/Y/Z | Label | `RobotState.endEffectorPosition` |
+| 末端 R/P/Y | Label | `RobotState.endEffectorRPY` |
+| 工具类型 | Label | `RobotState.currentToolType` |
+| 工具状态 | Label + 颜色指示 | `RobotState.currentToolState` |
+| 相机画面 | VisualElement | 深度相机 RGB 纹理 |
+
+#### 样式规范
 
 | 属性 | 值 |
 |------|-----|
@@ -843,415 +740,294 @@ DataBridge
 | 面板边框 | `rgba(100, 180, 255, 0.3)` 蓝色辉光 |
 | 标题颜色 | `rgb(100, 200, 255)` 科技蓝 |
 | 数值颜色 | `rgb(180, 220, 255)` 浅蓝 |
-| 进度条颜色 | `rgb(60, 160, 255)` 亮蓝 |
-| 错误颜色 | `rgb(255, 80, 80)` 红色 |
-| 警告颜色 | `rgb(255, 200, 0)` 黄色 |
-| 侧面板宽度 | 280px |
-| 字体大小 | 标题 13px, 标签 12px, 次级 10px |
+| 急停按钮 | `rgb(220, 50, 50)` 红色, 加粗, 大号 |
+| 移动按钮 | `rgb(46, 204, 113)` 绿色 |
+| 规划按钮 | `rgb(52, 152, 219)` 蓝色 |
+| 侧面板宽度 | 300px |
 
 ---
 
-## 5. 数据流设计
+## 6. 数据流与时序设计
 
-### 5.1 物理 → 数字（读取方向）
+### 6.1 整体数据流
 
-```
-┌───────────┐    Modbus/OPC UA    ┌──────────────┐    Main Thread    ┌─────────────┐
-│    PLC    │ ──────────────────▶ │ PLCPolling   │ ────────────────▶ │ DigitalTwin │
-│  伺服电机  │    ReadHolding     │  Service     │   OnStateUpdated │   Manager   │
-│  工具状态  │    Registers       │  (后台线程)   │                  │             │
-└───────────┘                    └──────────────┘                   └──────┬──────┘
-                                                                          │
-                    ┌─────────────────────────────────────────────────────┼──────┐
-                    ▼                  ▼                  ▼               ▼      │
-             ┌────────────┐  ┌───────────────┐  ┌──────────────┐  ┌──────────┐  │
-             │ RobotArm   │  │ EndTool       │  │ Equipment    │  │ UI       │  │
-             │ Controller │  │ Visualizer    │  │ StatusDisplay│  │Controller│  │
-             │ (3D 旋转)  │  │ (工具切换)    │  │ (浮动状态)   │  │ (HUD)   │  │
-             └────────────┘  └───────────────┘  └──────────────┘  └──────────┘  │
-```
+```mermaid
+graph LR
+    subgraph 物理世界
+        PLC[PLC S7-1200/1500]
+        SERVO[伺服电机 ×6]
+        CAM[深度相机]
+    end
 
-### 5.2 数字 → 物理（写入方向）
+    subgraph Unity 数字孪生
+        S7[Snap7Connector]
+        POLL[PLCPollingService<br/>后台线程 50ms]
+        DISP[MainThreadDispatcher]
+        MGR[DigitalTwinManager]
+        ARM[实时模型]
+        GHOST[透明模型]
+        UI_HMI[UI 界面]
+        SENSOR[SensorReceiver]
+    end
 
-```
-┌──────────────┐               ┌──────────────┐               ┌──────────┐
-│ 键盘/鼠标    │──CommandData──▶│              │               │          │
-│              │               │  DigitalTwin │──CommandData──▶│ PLCPoll  │
-├──────────────┤               │    Manager   │               │  Service │
-│ VR 手柄      │──CommandData──▶│              │               │          │
-│              │               │  DataBridge  │               │ WriteMult│
-└──────────────┘               │  (指令校验)   │               │ Registers│
-                               └──────────────┘               └─────┬────┘
-                                                                    │
-                                                             Modbus/OPC UA
-                                                                    │
-                                                                    ▼
-                                                              ┌──────────┐
-                                                              │   PLC    │
-                                                              │ 执行运动 │
-                                                              └──────────┘
-```
+    subgraph 用户
+        USER[用户操作<br/>拖拽/按钮/VR]
+    end
 
-### 5.3 传感器数据流
+    PLC -->|DB100 状态数据| S7
+    S7 --> POLL
+    POLL -->|RobotState| DISP
+    DISP --> MGR
+    MGR --> ARM
+    MGR --> UI_HMI
 
-```
-┌──────────────┐     TCP 流      ┌────────────────┐    Main Thread    ┌─────────────┐
-│  深度相机    │ ──────────────▶ │ SensorStream   │ ────────────────▶ │ PointCloud  │
-│  激光雷达    │   帧协议:       │  Receiver      │  OnDataReceived  │  Renderer   │
-│              │   [Type][Len]   │  (后台线程)     │                  │  (GPU)      │
-│              │   [Payload]     │                │                  ├─────────────┤
-│              │                 │  → Texture2D   │  OnColorFrame    │  UI Feed    │
-│              │                 │  → float[]     │  OnDepthFrame    │  (纹理显示)  │
-└──────────────┘                 └────────────────┘                   └─────────────┘
+    USER --> UI_HMI
+    UI_HMI --> GHOST
+    UI_HMI -->|CommandData| MGR
+    MGR -->|DB200 指令| S7
+    S7 --> PLC
+    PLC --> SERVO
+
+    CAM -->|TCP 视频流| SENSOR
+    SENSOR --> MGR
 ```
 
-### 5.4 双向闭环时序图
+### 6.2 手动模式完整时序
 
+```mermaid
+sequenceDiagram
+    participant User as 用户
+    participant UI as UI界面
+    participant Ghost as 透明模型
+    participant MGR as Manager
+    participant S7 as Snap7
+    participant PLC as PLC
+    participant Real as 实时模型
+
+    Note over S7,PLC: 后台持续轮询 (50ms)
+    loop 持续轮询
+        S7->>PLC: DBRead(DB100)
+        PLC-->>S7: 状态数据
+        S7->>MGR: RobotState
+        MGR->>Real: 更新关节旋转
+        MGR->>UI: 更新数值显示
+    end
+
+    User->>UI: 输入目标 X=0.5 Y=0.2 Z=0.8 R=0 P=90 Y=0
+    UI->>UI: IK 计算目标关节角度
+    UI->>Ghost: 透明模型移到目标位姿
+
+    User->>UI: 点击 [规划]
+    UI->>Ghost: 显示轨迹预览线 (当前→目标)
+
+    User->>UI: 点击 [移动]
+    UI->>MGR: CommandData{XYZRPY, speed=50%}
+    MGR->>S7: DBWrite(DB200, 指令数据)
+    S7->>PLC: 写入目标位姿 + 触发位=1
+
+    PLC->>PLC: 读取触发位 → 开始运动
+    PLC->>PLC: 清除触发位
+
+    loop 运动过程
+        S7->>PLC: DBRead(DB100) 状态字=运动中
+        PLC-->>S7: 实时关节角度
+        S7->>MGR: RobotState (更新中)
+        MGR->>Real: 实时模型跟随运动
+    end
+
+    S7->>PLC: DBRead(DB100) 状态字=完成
+    PLC-->>S7: 最终位姿
+    MGR->>Ghost: 隐藏透明模型
+    MGR->>UI: 显示"运动完成"
 ```
-时间 ──────────────────────────────────────────────────────────────────▶
 
-PLC:        [状态1]──────[状态2]──────[状态3]──────[执行指令]──[状态4]
-               │            │            │                        │
-PLCPoll:    读取───回调──读取───回调──读取───回调────────────────读取
-               │            │            │                        │
-Manager:    更新3D模型──更新3D──────更新3D──────                更新3D
-               │            │            │                        │
-User:       ──────────────────────[按下VR Grip]──[移动手柄]──[松开]
-                                          │          │
-Manager:                              记录起始──生成Cmd──发送Cmd
-                                                     │
-PLCPoll:                                          WriteMultiple
-                                                     │
-PLC:                                             接收指令──执行
+### 6.3 自动模式完整时序
+
+```mermaid
+sequenceDiagram
+    participant User as 用户
+    participant UI as 自动界面
+    participant MGR as Manager
+    participant S7 as Snap7
+    participant PLC as PLC
+
+    User->>UI: 选择"执行作业1" (3步)
+    User->>UI: 点击 [开始]
+    UI->>UI: 状态=运行中
+
+    rect rgb(200, 230, 255)
+        Note over UI,PLC: 步骤1: 移动到A点
+        MGR->>S7: DBWrite(DB200, A点位姿)
+        S7->>PLC: 写入 + 触发
+        PLC-->>S7: 状态字=完成
+        UI->>UI: 步骤1 ✓
+    end
+
+    rect rgb(200, 230, 255)
+        Note over UI,PLC: 步骤2: 夹爪关闭
+        MGR->>S7: DBWrite(DB200, 工具=Close)
+        S7->>PLC: 写入 + 触发
+        PLC-->>S7: 状态字=完成
+        UI->>UI: 步骤2 ✓
+    end
+
+    rect rgb(200, 230, 255)
+        Note over UI,PLC: 步骤3: 移动到B点
+        MGR->>S7: DBWrite(DB200, B点位姿)
+        S7->>PLC: 写入 + 触发
+        PLC-->>S7: 状态字=完成
+        UI->>UI: 步骤3 ✓
+    end
+
+    UI->>UI: 状态=已完成
+    UI->>User: "作业完成!"
 ```
 
----
+### 6.4 急停时序
 
-## 6. 接口设计
+```mermaid
+sequenceDiagram
+    participant User as 用户
+    participant UI as UI界面
+    participant MGR as Manager
+    participant S7 as Snap7
+    participant PLC as PLC
 
-### 6.1 模块间接口矩阵
+    Note over PLC: 机械臂运动中...
 
-| 调用方 | 被调用方 | 接口方法 | 数据类型 | 调用频率 |
-|--------|----------|----------|----------|----------|
-| PLCPollingService | IPLCConnector | ReadRobotStateAsync | RobotState | 20-50 Hz |
-| PLCPollingService | IPLCConnector | WriteCommandAsync | CommandData | 按需 |
-| DigitalTwinManager | PLCPollingService | SendCommandAsync | CommandData | 按需 |
-| DigitalTwinManager | PLCPollingService | SendEmergencyStopAsync | - | 按需 |
-| DigitalTwinManager | RobotArmController | UpdateFromState | RobotState | 20-50 Hz |
-| DigitalTwinManager | EndToolVisualizer | UpdateTool | EndToolType, State | 变化时 |
-| DigitalTwinManager | PointCloudRenderer | UpdatePointCloud | SensorData | 10-30 Hz |
-| DigitalTwinManager | UIController | UpdateRobotState | RobotState | 20-50 Hz |
-| DigitalTwinManager | UIController | UpdateCommandPreview | CommandData | 按需 |
-| VRInteractionMgr | DigitalTwinManager | OnCommandGenerated(event) | CommandData | 实时 |
-| DesktopInteractionMgr | DigitalTwinManager | OnCommandGenerated(event) | CommandData | 按需 |
-| DataBridge | - | UpdatePhysicalState | RobotState | 20-50 Hz |
-| DataBridge | - | UpdateDigitalCommand | CommandData | 按需 |
-
-### 6.2 外部接口
-
-| 接口名称 | 协议 | 方向 | 端口 | 说明 |
-|----------|------|------|------|------|
-| PLC Modbus TCP | TCP/IP | 双向 | 502 | 读写 Holding Registers / Coils |
-| PLC OPC UA | TCP/IP | 双向 | 4840 | 读写 OPC UA 节点 |
-| 深度相机流 | TCP/IP | 输入 | 8080 | 自定义帧协议 |
-| 激光雷达流 | TCP/IP | 输入 | 8081 | 自定义帧协议 |
-| OpenXR Runtime | USB/系统 | 输入 | - | VR 设备接入 |
+    User->>UI: 点击 [急停] 或按 ESC
+    UI->>MGR: EmergencyStop 指令
+    MGR->>S7: DBWrite(DB200, 指令类型=EmergencyStop, 触发=1)
+    S7->>PLC: 立即写入
+    PLC->>PLC: 停止所有运动
+    PLC-->>S7: 状态字=错误/停止
+    S7->>MGR: 状态更新
+    MGR->>UI: 显示"急停已触发" (红色告警)
+    Note over User: 需手动复位后才能继续操作
+```
 
 ---
 
 ## 7. 目录结构
 
 ```
-Assets/
-├── DigitalTwin/                          # 数字孪生模块根目录
-│   ├── DigitalTwin.asmdef                # Assembly Definition
-│   │
-│   ├── DataModels/                       # 数据模型
-│   │   ├── RobotState.cs                 # 机器人状态
-│   │   ├── CommandData.cs                # 指令数据
-│   │   ├── SensorData.cs                 # 传感器数据
-│   │   └── DigitalTwinConfig.cs          # 系统配置 (ScriptableObject)
-│   │
-│   ├── Communication/                    # 通信层
-│   │   ├── IPLCConnector.cs              # PLC 连接器接口
-│   │   ├── ModbusTCPConnector.cs         # Modbus TCP 实现
-│   │   ├── OPCUAConnector.cs             # OPC UA 实现
-│   │   ├── PLCPollingService.cs          # PLC 轮询服务
-│   │   ├── SensorStreamReceiver.cs       # 传感器数据接收
-│   │   └── MainThreadDispatcher.cs       # 主线程分发器
-│   │
-│   ├── Visualization/                    # 3D 可视化
-│   │   ├── RobotArmController.cs         # 机器人臂控制器
-│   │   ├── EndToolVisualizer.cs          # 末端工具可视化
-│   │   ├── PointCloudRenderer.cs         # 点云渲染器
-│   │   └── EquipmentStatusDisplay.cs     # 设备状态浮动显示
-│   │
-│   ├── Interaction/                      # 交互层
-│   │   ├── OrbitCameraController.cs      # 轨道相机
-│   │   ├── VRInteractionManager.cs       # VR 手柄交互
-│   │   └── DesktopInteractionManager.cs  # 桌面键鼠交互
-│   │
-│   ├── Core/                             # 核心管理
-│   │   ├── DigitalTwinManager.cs         # 总调度器
-│   │   └── DataBridge.cs                 # 双向数据桥
-│   │
-│   ├── UI/                               # UI 层
-│   │   ├── Runtime/
-│   │   │   └── DigitalTwinUIController.cs
-│   │   ├── UXML/
-│   │   │   ├── DigitalTwinHUD.uxml       # 主 HUD 布局
-│   │   │   └── EquipmentStatusWorldSpace.uxml  # 世界空间状态
-│   │   └── USS/
-│   │       └── DigitalTwinHUD.uss        # 样式表
-│   │
-│   ├── Shaders/                          # 自定义 Shader
-│   │   └── PointCloud.shader             # URP 点云着色器
-│   │
-│   ├── Editor/                           # 编辑器扩展
-│   │   └── DigitalTwinConfigEditor.cs    # 配置编辑器
-│   │
-│   └── Tests/                            # 单元测试
-│       ├── DigitalTwin.Tests.asmdef
-│       ├── DataModelTests.cs
-│       └── DataBridgeTests.cs
-│
-├── Scenes/
-│   └── DigitalTwinScene.unity            # 数字孪生主场景
-│
-└── (原 BagelGame 代码保持不变)
+Assets/DigitalTwin/
+├── DigitalTwin.asmdef
+├── DataModels/
+│   ├── RobotState.cs
+│   ├── CommandData.cs
+│   ├── JobDefinition.cs           // 作业定义
+│   └── DigitalTwinConfig.cs       // ScriptableObject 配置
+├── Communication/
+│   ├── Snap7Connector.cs          // Sharp7 PLC 连接器
+│   ├── PLCPollingService.cs       // 后台轮询服务
+│   ├── SensorStreamReceiver.cs    // 相机数据接收
+│   └── MainThreadDispatcher.cs
+├── Visualization/
+│   ├── RobotArmController.cs      // 实时模型驱动
+│   ├── GhostArmController.cs      // 透明预览模型
+│   ├── EndToolVisualizer.cs
+│   └── PointCloudRenderer.cs
+├── Interaction/
+│   ├── OrbitCameraController.cs
+│   ├── VRInteractionManager.cs
+│   └── Kinematics.cs              // FK/IK 计算
+├── Core/
+│   ├── DigitalTwinManager.cs
+│   ├── DataBridge.cs
+│   └── JobExecutor.cs             // 作业执行器 (半自动/自动)
+├── UI/
+│   ├── Runtime/
+│   │   ├── DigitalTwinUIController.cs
+│   │   ├── ManualPanelController.cs
+│   │   ├── SemiAutoPanelController.cs
+│   │   └── AutoPanelController.cs
+│   ├── UXML/
+│   │   ├── DigitalTwinHUD.uxml
+│   │   ├── ManualPanel.uxml
+│   │   ├── SemiAutoPanel.uxml
+│   │   └── AutoPanel.uxml
+│   └── USS/
+│       └── DigitalTwinHUD.uss
+├── Shaders/
+│   └── PointCloud.shader
+└── Tests/
+    ├── DataModelTests.cs
+    └── DataBridgeTests.cs
 ```
 
 ---
 
 ## 8. 技术选型
 
-### 8.1 引擎与框架
+| 技术 | 用途 | 选型理由 |
+|------|------|----------|
+| Unity 6.3 LTS | 主引擎 | 项目已有基础 |
+| URP 17.3.0 | 渲染管线 | 项目已有 |
+| Input System 1.18.0 | 输入处理 | 项目已有 |
+| UI Toolkit | 界面框架 | 项目已有丰富经验 |
+| **Sharp7** | PLC 通信 | Snap7 C# 移植版，无需原生 DLL，支持 S7-1200/1500 |
+| OpenXR | VR 支持 | Unity 官方跨平台 VR 方案 |
 
-| 技术 | 版本 | 用途 | 选型理由 |
-|------|------|------|----------|
-| Unity | 6.3 LTS | 主引擎 | BagelGame 已使用，稳定 LTS |
-| URP | 17.3.0 | 渲染管线 | 项目已有，平衡质量与性能 |
-| Input System | 1.18.0 | 输入处理 | 项目已有，统一支持键鼠+手柄+VR |
-| UI Toolkit | 内置 | 界面框架 | 项目已有丰富经验，支持世界空间 UI |
-| Cinemachine | 3.1.5 | 相机管理 | 项目已有 |
-| OpenXR | 需新增 | VR 支持 | Unity 官方推荐的跨平台 VR 方案 |
+### Sharp7 关键 API
 
-### 8.2 通信协议
-
-| 协议 | 用途 | 库/实现 | 说明 |
-|------|------|---------|------|
-| Modbus TCP | PLC 通信 | 自行实现 / NModbus4 | 工业标准，简单可靠 |
-| OPC UA | PLC 通信 | OPC Foundation .NET | 工业 4.0 标准，安全性高 |
-| TCP Socket | 传感器流 | System.Net.Sockets | 自定义帧协议，高性能 |
-
-### 8.3 需要新增的 Unity Package
-
-| Package | 用途 |
-|---------|------|
-| `com.unity.xr.management` | XR 设备管理 |
-| `com.unity.xr.openxr` | OpenXR 运行时 |
-| `com.unity.xr.interaction.toolkit` | XR 交互工具包（可选） |
-
----
-
-## 9. 性能设计
-
-### 9.1 性能目标
-
-| 指标 | 桌面模式 | VR 模式 |
-|------|----------|---------|
-| 帧率 | ≥ 60 FPS | ≥ 72 FPS |
-| PLC 数据延迟 | < 100ms | < 100ms |
-| 点云渲染 | ≤ 50 万点 | ≤ 20 万点 |
-| 内存占用 | < 500 MB | < 500 MB |
-
-### 9.2 优化策略
-
-| 策略 | 说明 |
+| 方法 | 说明 |
 |------|------|
-| **后台线程通信** | PLC 轮询和传感器接收在后台线程，不阻塞渲染 |
-| **GPU Instancing** | 点云使用 `DrawMeshInstancedIndirect`，减少 DrawCall |
-| **ComputeBuffer** | 点云数据直接传入 GPU，避免 CPU-GPU 来回拷贝 |
-| **对象池** | 重用 RobotState/CommandData 对象，减少 GC |
-| **Lerp 插值** | 关节旋转平滑插值而非直接赋值，避免画面跳变 |
-| **LOD** | 点云远距离自动降低分辨率 |
-| **数据节流** | UI 更新降低到 30Hz（每 2 帧），不需要 60Hz |
-| **纹理复用** | 传感器帧复用 Texture2D，不每帧创建新纹理 |
+| `ConnectTo(ip, rack, slot)` | 连接到 PLC |
+| `DBRead(dbNumber, start, size, buffer)` | 读取 DB 块 |
+| `DBWrite(dbNumber, start, size, buffer)` | 写入 DB 块 |
+| `GetRealAt(buffer, pos)` | 从缓冲区读取 float (大端) |
+| `SetRealAt(buffer, pos, value)` | 向缓冲区写入 float |
+| `GetIntAt(buffer, pos)` | 从缓冲区读取 Int16 |
+| `SetIntAt(buffer, pos, value)` | 向缓冲区写入 Int16 |
+| `Disconnect()` | 断开连接 |
 
-### 9.3 线程模型
+---
 
-```
-┌─────────────────────────────────────────┐
-│               Main Thread               │
-│  Unity Update Loop (60/72 Hz)           │
-│  - 关节旋转插值                          │
-│  - UI 更新                              │
-│  - 点云渲染提交                          │
-│  - 输入处理                             │
-│  - MainThreadDispatcher 执行队列         │
-└──────────────────┬──────────────────────┘
-                   │ Enqueue(Action)
-┌──────────────────┴──────────────────────┐
-│            Background Threads            │
-│  ┌──────────────┐  ┌─────────────────┐  │
-│  │ PLC Polling  │  │ Sensor Receiver │  │
-│  │ Task (async) │  │ Task (async)    │  │
-│  │ 20-50 Hz     │  │ 10-30 Hz        │  │
-│  └──────────────┘  └─────────────────┘  │
-└─────────────────────────────────────────┘
+## 9. 开发计划
+
+```mermaid
+gantt
+    title 数字孪生开发计划
+    dateFormat  YYYY-MM-DD
+    axisFormat  %m/%d
+
+    section 基础通信
+    Snap7连接器 + 轮询服务           :a1, 2026-05-12, 7d
+    DB块读写 + 数据模型              :a2, after a1, 5d
+
+    section 3D 可视化
+    机器人3D模型导入 + 实时驱动       :b1, after a2, 7d
+    透明预览模型 + 轨迹线             :b2, after b1, 5d
+    末端工具切换                      :b3, after b1, 3d
+
+    section 人机交互界面
+    手动界面 (关节/XYZRPY/规划/移动)  :c1, after b2, 7d
+    半自动界面 (作业加载/逐步执行)    :c2, after c1, 5d
+    自动界面 (连续执行/暂停/停止)     :c3, after c2, 5d
+
+    section 传感器 + VR
+    深度相机视频流                    :d1, after c1, 5d
+    VR 手柄交互                       :d2, after c3, 7d
+
+    section 测试与优化
+    单元测试 + 集成测试               :e1, after d2, 5d
+    性能优化 + 安全校验               :e2, after e1, 5d
 ```
 
 ---
 
-## 10. 安全性设计
-
-### 10.1 指令安全
-
-| 安全措施 | 说明 |
-|----------|------|
-| 指令校验 | 发送前检查 NaN、范围、速度合法性 |
-| 急停最优先 | Emergency Stop 绕过所有队列直接发送 |
-| 速度限制 | 默认最大速度 50%，VR 模式限制 30% |
-| 确认发送（可选） | 大幅度运动指令可配置需用户确认 |
-| 指令序列号 | 每条指令带递增序列号，用于追踪 |
-| 死区过滤 | VR 摇杆/手柄微小抖动过滤（deadzone = 0.1） |
-
-### 10.2 通信安全
-
-| 安全措施 | 说明 |
-|----------|------|
-| 连接超时 | 3 秒超时，避免阻塞 |
-| 自动重连 | 断线后 5 秒重连，指数退避 |
-| OPC UA 加密 | 支持 Basic256Sha256 安全策略（OPC UA 模式） |
-| 工作空间校验 | 目标位姿不超出机器人可达空间 |
-
-### 10.3 操作安全
-
-| 安全措施 | 说明 |
-|----------|------|
-| ESC 急停 | 桌面模式一键急停 |
-| VR 菜单键急停 | VR 模式一键急停 |
-| 连接丢失告警 | PLC 断线时 UI 红色告警 + 停止发送指令 |
-| 状态偏差告警 | 物理 vs 数字偏差 > 0.1m 时告警 |
-
----
-
-## 11. 部署方案
-
-### 11.1 桌面模式部署
-
-```
-目标平台: Windows 10/11 (64-bit)
-Unity Build Target: Standalone Windows
-最低配置:
-  - CPU: Intel i5 / AMD Ryzen 5
-  - GPU: GTX 1060 / RX 580 (支持 DX11)
-  - RAM: 8 GB
-  - 网络: 千兆以太网（与 PLC 同一子网）
-```
-
-### 11.2 VR 模式部署
-
-```
-目标平台: Windows 10/11 + OpenXR
-支持设备:
-  - Meta Quest 2/3 (Link 有线或 Air Link)
-  - HTC Vive Pro 2
-  - Valve Index
-推荐配置:
-  - CPU: Intel i7 / AMD Ryzen 7
-  - GPU: RTX 3060 以上
-  - RAM: 16 GB
-  - USB 3.0 / Wi-Fi 6 (Air Link)
-```
-
-### 11.3 网络部署拓扑
-
-```
-┌─────────────┐     以太网      ┌──────────────────┐     以太网     ┌──────────┐
-│  数字孪生    │ ◀──────────────▶│    工业交换机     │ ◀────────────▶│  PLC     │
-│  工作站      │  192.168.1.x   │                  │  192.168.1.1  │          │
-│  (Unity)     │                │                  │               │  伺服 ×6 │
-└─────────────┘                 │                  │               │  工具    │
-                                │                  │               └──────────┘
-┌─────────────┐                 │                  │
-│  深度相机    │ ◀──────────────▶│                  │
-│  192.168.1.x │                └──────────────────┘
-└─────────────┘
-```
-
----
-
-## 12. 开发计划
-
-### 12.1 分阶段里程碑
-
-| 阶段 | 时间 | 内容 | 交付物 |
-|------|------|------|--------|
-| **P1: 基础通信** | 第 1-2 周 | 数据模型、Modbus TCP 连接器、PLC 轮询服务 | PLC 读取数据并在 Console 打印 |
-| **P2: 3D 可视化** | 第 3-4 周 | 机器人 3D 模型导入、RobotArmController、末端工具切换 | 关节角度驱动 3D 模型旋转 |
-| **P3: 桌面交互** | 第 5-6 周 | OrbitCamera、DesktopInteraction、指令发送 | 键鼠操控并回写 PLC |
-| **P4: UI HUD** | 第 7 周 | UI Toolkit HUD、状态面板、指令预览 | 完整桌面模式可用 |
-| **P5: 传感器集成** | 第 8-9 周 | SensorStreamReceiver、点云渲染 | 深度相机/LiDAR 数据显示 |
-| **P6: VR 模式** | 第 10-12 周 | OpenXR 集成、VR 手柄交互 | VR 操控机器人 |
-| **P7: 测试与优化** | 第 13-14 周 | 单元测试、性能优化、安全校验 | 稳定可发布版本 |
-
-### 12.2 关键路径
-
-```
-数据模型 → Modbus TCP → PLCPolling → RobotArmController → 桌面交互 → 指令回写
-   │                                                                    │
-   └─── 这条路径是成熟度三级（双向交互）的最短实现路径 ──────────────────────┘
-```
-
----
-
-## 13. 风险分析与应对
+## 10. 风险分析
 
 | 风险 | 概率 | 影响 | 应对措施 |
 |------|------|------|----------|
-| PLC 通信延迟过高 | 中 | 高 | 优化轮询频率，使用异步 I/O，考虑 OPC UA 订阅模式 |
-| VR 设备兼容性 | 中 | 中 | 基于 OpenXR 标准，测试多款设备 |
-| 点云数据量过大 | 高 | 中 | GPU Instancing + 降采样 + LOD |
-| 网络抖动导致数据丢失 | 中 | 中 | 加入超时重试、数据缓冲、状态外推 |
-| 机器人 3D 模型精度不足 | 低 | 低 | 支持导入 URDF/STEP 模型，DH 参数可配置 |
-| Unity VR 性能不达标 | 中 | 高 | VR 模式降低点云数量、简化 Shader、使用 Fixed Foveated Rendering |
-| PLC 寄存器地址与实际不匹配 | 高 | 高 | 寄存器映射表做成可配置项，支持热修改 |
+| Snap7 通信延迟 | 中 | 高 | 后台线程异步读写，轮询间隔可调 |
+| PLC DB 块地址不匹配 | 高 | 高 | DB 块偏移地址做成 ScriptableObject 可配置 |
+| IK 求解失败（位姿不可达） | 中 | 中 | UI 提示"位姿不可达"，禁用移动按钮 |
+| 透明模型与实时模型重叠辨识度低 | 低 | 中 | 透明模型使用轮廓线 Shader + 不同颜色 |
+| VR 设备兼容性 | 中 | 中 | 基于 OpenXR 标准 |
+| 自动模式步骤执行异常 | 中 | 高 | 每步执行后校验状态字，异常时自动暂停并告警 |
 
 ---
 
-## 附录 A: BagelGame 可复用技术点
-
-基于对 BagelGame 仓库的分析，以下现有技术可直接复用：
-
-| 技术 | BagelGame 中的使用 | 数字孪生中的复用 |
-|------|-------------------|------------------|
-| Unity Input System | `PlayInputActions` 键鼠/手柄输入 | 扩展为桌面+VR 双模式输入 |
-| UI Toolkit (UXML/USS) | 全部 UI 均用 UI Toolkit 构建 | 数字孪生 HUD 使用相同技术栈 |
-| 状态机模式 | `PlayManagerState` 游戏状态管理 | `ConnectionStatus` / 系统状态管理 |
-| Cinemachine | `PlayCamera` 多虚拟相机切换 | 桌面/VR 相机切换 |
-| URP 渲染管线 | 全局 URP 配置 | 点云 Shader 基于 URP |
-| MonoBehaviour 架构 | 所有游戏脚本 | 数字孪生各 Manager/Controller |
-| ScriptableObject | 游戏数据配置 | `DigitalTwinConfig` 系统配置 |
-| 测试框架 | `Assets/Tests/` 完整测试套件 | 数字孪生单元测试 |
-
----
-
-## 附录 B: 术语表
-
-| 缩写 | 全称 | 中文 |
-|------|------|------|
-| PLC | Programmable Logic Controller | 可编程逻辑控制器 |
-| FK | Forward Kinematics | 正向运动学 |
-| IK | Inverse Kinematics | 逆向运动学 |
-| DH | Denavit-Hartenberg | DH 参数 |
-| EE | End Effector | 末端执行器 |
-| DoF | Degrees of Freedom | 自由度 |
-| URP | Universal Render Pipeline | 通用渲染管线 |
-| HUD | Head-Up Display | 抬头显示 |
-| OPC UA | Open Platform Communications Unified Architecture | 开放平台通信统一架构 |
-| URDF | Unified Robot Description Format | 统一机器人描述格式 |
-
----
-
-*文档结束 — v1.0*
+*文档结束 — v2.0*
